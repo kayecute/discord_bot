@@ -101,11 +101,20 @@ async function syncChannel(channel) {
   }
 }
 
+let discordState = 'connecting';
+
 client.once(Events.ClientReady, async (readyClient) => {
+  discordState = 'ready';
   console.log(`[READY] Bot đã đăng nhập: ${readyClient.user.tag}`);
   for (const channel of readyClient.channels.cache.values()) {
     await syncChannel(channel);
   }
+});
+
+client.on(Events.Error, (err) => console.error('[DISCORD ERROR]', err.message));
+client.on(Events.Warn, (msg) => console.warn('[DISCORD WARN]', msg));
+client.rest.on('rateLimited', (info) => {
+  console.warn(`[RATE_LIMIT] route=${info.route} retryAfter=${info.timeToReset}ms`);
 });
 
 client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
@@ -119,7 +128,7 @@ const port = process.env.PORT;
 if (port) {
   healthServer = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('OK');
+    res.end(`OK (${discordState})`);
   });
   healthServer.listen(port, '0.0.0.0', () => {
     console.log(`[HTTP] Health check đang chạy tại cổng ${port}`);
@@ -143,7 +152,26 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-client.login(token).catch((err) => {
-  console.error('[ERROR] Đăng nhập thất bại. Kiểm tra lại DISCORD_TOKEN:', err.message);
-  process.exit(1);
-});
+async function startBot() {
+  try {
+    const res = await fetch('https://discord.com/api/v10/gateway/bot', {
+      headers: { Authorization: `Bot ${token}` },
+    });
+    console.log(`[LOGIN] Discord Gateway HTTP ${res.status}`);
+    if (res.status === 429) {
+      discordState = 'rate_limited_429';
+      const retryAfter = res.headers.get('retry-after');
+      console.error(`[ERROR] IP của host bị Discord/Cloudflare giới hạn (429). retry-after=${retryAfter}s`);
+    }
+  } catch (err) {
+    console.error('[LOGIN] Không thể kết nối Discord API:', err.message);
+  }
+
+  client.login(token).catch((err) => {
+    discordState = 'login_failed';
+    console.error('[ERROR] Đăng nhập thất bại. Kiểm tra lại DISCORD_TOKEN:', err.message);
+    process.exit(1);
+  });
+}
+
+startBot();
